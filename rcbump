@@ -1,0 +1,119 @@
+#!/bin/bash
+
+
+# We only run during an Xcode's Archive scheme, which I have set to
+# use build configuration "Release"
+
+if [ -z "$CONFIGURATION" ] || ([[ "$CONFIGURATION" != *"Release"* ]] && [[ "$CONFIGURATION" != *"Submission"* ]]); then
+    echo "Bailing $CONFIGURATION"
+    exit 0
+fi
+
+echo "Running rcbump" $1
+
+
+# Path of Info.plist inside of main project directory.  
+# 
+project_info_plist="${PROJECT_DIR}/${INFOPLIST_FILE}"
+build_bugfix_re='[0-9]+\.[0-9]+'
+
+get_plist_build ()
+{
+    echo -n $(defaults read "$1" CFBundleVersion | sed 's/\s//g' )
+}
+
+
+get_plist_bundle_id ()
+{
+    echo -n $(defaults read "$1" CFBundleIdentifier | sed 's/\s//g' )
+}
+
+
+set_plist_build ()
+{
+    defaults write "$1" CFBundleVersion "$2"
+}
+
+
+do_usage ()
+{
+    echo "Usage: rcbump (build | post)"
+}
+
+
+do_build ()
+{
+    git_result=$(expr $(git status --porcelain | wc -l))
+
+    if [ $git_result -gt 0 ]; then
+        echo "error: $PROJECT_NAME: Needs git commit"
+        exit 1
+    fi
+
+    # Get version in plist
+    build_number=$(get_plist_build "$project_info_plist")
+
+    if [[ "$build_number" =~ $build_bugfix_re ]]; then
+        # Build number is for a bugfix update (400.1, 400.2, etc). Bail.
+        exit 0
+
+    elif [ $(expr $build_number % 2) -eq "1" ]; then
+        # Build number is currently odd, set it to next even number (+1)
+        build_number=$(expr $build_number + 1)
+
+    else
+        # Build number is currently even, set it to next even number (+2)
+        build_number=$(expr $build_number + 2)
+    fi
+
+    set_plist_build "$project_info_plist" "$build_number"
+}
+
+
+do_post ()
+{
+    # Grab the current build number
+    build_number=$(get_plist_build "$project_info_plist")
+
+    # Perform a git commit and tag
+    #
+    git commit -a --allow-empty -m "Archiving $PROJECT_NAME-$build_number"
+    git tag -f -a "$PROJECT_NAME-$build_number" -m "Tagging $PROJECT_NAME-$build_number"
+
+    if [[ "$build_number" =~ $build_bugfix_re ]]; then
+        # Build number is for a bugfix update (400.1, 400.2, etc), don't bump
+        :
+
+    else
+        # If build number is currently even, set it to next odd number (+1)
+        #
+        next_build_number=build_number
+        if [ $(expr $build_number % 2) -eq "0" ]; then
+            next_build_number=$(expr $build_number + 1)
+        fi
+
+        set_plist_build "$project_info_plist" "$next_build_number"
+
+        git commit -a -m "Setting Info.plist to development ($next_build_number)"
+    fi
+}
+
+
+pushd "$PROJECT_DIR" > /dev/null
+
+case $1 in
+    build)
+        do_build "${@:2}"
+        ;;
+
+    post)
+        do_post "${@:2}"
+        ;;
+
+    *)
+        do_usage
+        ;;
+esac
+
+popd > /dev/null
+
